@@ -9,6 +9,7 @@
 
 mod app;
 mod app_state;
+mod cli;
 mod color;
 mod config;
 mod dev_tools;
@@ -28,6 +29,7 @@ mod viewport;
 mod window;
 
 use app_state::SpikeApp;
+use cli::Cli;
 use document::PdfLibrary;
 use std::env;
 use std::path::PathBuf;
@@ -35,10 +37,11 @@ use std::sync::Arc;
 use window::{bundled_resources, native_options, WINDOW_TITLE};
 
 fn main() -> eframe::Result<()> {
+    let cli = Cli::parse(env::args().skip(1));
     let startup = std::time::Instant::now();
     let cfg = config::load_or_default();
     let config_elapsed = startup.elapsed();
-    if env::args().any(|a| a == "--print-config") {
+    if cli.print_config {
         print!("{}", cfg.to_toml());
         return Ok(());
     }
@@ -57,24 +60,14 @@ fn main() -> eframe::Result<()> {
     let library_elapsed = startup.elapsed();
     let library: &'static PdfLibrary = Box::leak(Box::new(library));
 
-    let args: Vec<String> = env::args().skip(1).collect();
-    let dump = args.iter().any(|a| a == "--dump");
-    let profile_flag_index = args.iter().position(|a| a == "--profile");
-    let profile_path = profile_flag_index.and_then(|i| args.get(i + 1)).cloned();
-    let file_args: Vec<String> = args
-        .iter()
-        .enumerate()
-        .filter(|(i, a)| a.as_str() != "--dump" && *i != profile_flag_index.unwrap_or(usize::MAX) && *i != profile_flag_index.map_or(usize::MAX, |fi| fi + 1))
-        .map(|(_, a)| a.clone())
-        .collect();
-
-    if dump {
+    if cli.dump {
         dev_tools::dump_fixtures(library).expect("dump failed");
         return Ok(());
     }
-    if let Some(path) = profile_path {
+
+    if let Some(path) = &cli.profile {
         println!("startup before document: config {:.1?}, PDFium {:.1?}", config_elapsed, library_elapsed - config_elapsed);
-        dev_tools::profile_document(library, &path).unwrap_or_else(|e| println!("profile failed: {e}"));
+        dev_tools::profile_document(library, path).unwrap_or_else(|e| println!("profile failed: {e}"));
         return Ok(());
     }
 
@@ -95,7 +88,7 @@ fn main() -> eframe::Result<()> {
                 // Finder can send the cold-launch event before eframe creates
                 // its UI. Consume it now, before deciding on a sample tab.
                 let initial_events: Vec<_> = receiver.try_iter().flatten().collect();
-                let mut paths = file_args.clone();
+                let mut paths = cli.files.clone();
                 paths.extend(initial_events.iter().map(|p| p.to_string_lossy().into_owned()));
                 let mut viewer = SpikeApp::new(library, cfg, &paths);
                 viewer.document_events = Some(receiver);
@@ -114,7 +107,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             ui::install_font(&cc.egui_ctx, &cfg.appearance.font_file);
             ui::disable_native_zoom(&cc.egui_ctx);
-            Ok(Box::new(SpikeApp::new(library, cfg, &file_args)))
+            Ok(Box::new(SpikeApp::new(library, cfg, &cli.files)))
         }),
     )
 }
