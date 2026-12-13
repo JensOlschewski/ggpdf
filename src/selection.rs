@@ -388,10 +388,19 @@ pub fn nearest_cursor(lines: &[Line], x: f32, y: f32) -> Option<Cursor> {
     Some(Cursor { line, character })
 }
 
-/// `is`/`ip` in `visual.js`'s terms. Returns the inclusive `(start, end)`
-/// bounds of the text object containing `cursor`, or `None` if the page
-/// has no text to select (only possible for `sentence`).
-fn starts_paragraph(lines: &[Line], index: usize, columns: Option<&ColumnLayout>) -> bool {
+/// Lower-median vertical gap between consecutive lines that flow downward: the
+/// page's normal leading, which a paragraph gap must clearly exceed.
+fn typical_line_gap(lines: &[Line]) -> f32 {
+    let mut gaps: Vec<f32> = lines
+        .windows(2)
+        .filter_map(|w| Some(w[1].rect()?.top - w[0].rect()?.bottom))
+        .filter(|&gap| gap >= 0.0)
+        .collect();
+    gaps.sort_by(f32::total_cmp);
+    gaps.get(gaps.len().saturating_sub(1) / 2).copied().unwrap_or(0.0)
+}
+
+fn starts_paragraph(lines: &[Line], index: usize, columns: Option<&ColumnLayout>, line_gap: f32) -> bool {
     if index == 0 {
         return true;
     }
@@ -405,17 +414,21 @@ fn starts_paragraph(lines: &[Line], index: usize, columns: Option<&ColumnLayout>
         return !layout.continues_across(prev, cur);
     }
     let height = prev.bottom - prev.top;
-    cur.top < prev.top || cur.top - prev.bottom > height * 0.4 || cur.left - prev.left > height * 0.6
+    cur.top < prev.top || cur.top - prev.bottom > height * 0.4 + line_gap.min(height * 0.5) * 0.6 || cur.left - prev.left > height * 0.6
 }
 
+/// `is`/`ip` in `visual.js`'s terms. Returns the inclusive `(start, end)`
+/// bounds of the text object containing `cursor`, or `None` if the page
+/// has no text to select (only possible for `sentence`).
 pub fn text_object_paragraph(lines: &[Line], cursor: Cursor) -> (Cursor, Cursor) {
     let columns = ColumnLayout::detect(lines);
+    let line_gap = typical_line_gap(lines);
     let mut first = cursor.line;
     let mut last = cursor.line;
-    while first > 0 && !starts_paragraph(lines, first, columns.as_ref()) {
+    while first > 0 && !starts_paragraph(lines, first, columns.as_ref(), line_gap) {
         first -= 1;
     }
-    while last + 1 < lines.len() && !starts_paragraph(lines, last + 1, columns.as_ref()) {
+    while last + 1 < lines.len() && !starts_paragraph(lines, last + 1, columns.as_ref(), line_gap) {
         last += 1;
     }
     let last_char = lines[last].chars.len().saturating_sub(1);
@@ -465,12 +478,13 @@ pub fn text_object_sentence(lines: &[Line], cursor: Cursor) -> Option<(Cursor, C
     let mut full_text = String::new();
     let mut cursor_offset = 0usize;
     let columns = ColumnLayout::detect(lines);
+    let line_gap = typical_line_gap(lines);
 
     for (li, line) in lines.iter().enumerate() {
         if li != 0 {
             // Unicode's paragraph separator forces a sentence boundary;
             // ordinary wrapped visual lines must continue as prose.
-            full_text.push(if starts_paragraph(lines, li, columns.as_ref()) { '\u{2029}' } else { ' ' });
+            full_text.push(if starts_paragraph(lines, li, columns.as_ref(), line_gap) { '\u{2029}' } else { ' ' });
             text_len += 1;
         }
         for (ci, c) in line.chars.iter().enumerate() {
@@ -664,6 +678,18 @@ mod tests {
 
         let (start, end) = text_object_paragraph(&lines, Cursor { line: 2, character: 0 });
         assert_eq!((start.line, end.line), (2, 2));
+    }
+
+    #[test]
+    fn paragraph_text_object_tolerates_loose_leading() {
+        // Mirrors a real letter: 10.4pt lines, 4.6pt leading, 21pt paragraph pitch.
+        let line = |top: f32| Line { chars: (0..10).map(|i| char_at('a', i as f32, top, 1.0, 10.4)).collect() };
+        let tops = [0.0, 15.0, 30.0, 45.0, 66.0, 81.0];
+        let lines: Vec<Line> = tops.iter().map(|&t| line(t)).collect();
+        let (start, end) = text_object_paragraph(&lines, Cursor { line: 1, character: 0 });
+        assert_eq!((start.line, end.line), (0, 3));
+        let (start, end) = text_object_paragraph(&lines, Cursor { line: 5, character: 0 });
+        assert_eq!((start.line, end.line), (4, 5));
     }
 
     #[test]
