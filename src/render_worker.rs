@@ -241,6 +241,13 @@ impl RenderWorker {
     /// itself (moving the focus never adds new work, only reorders
     /// existing queued work for whenever the worker next picks) —
     /// `submit`'s own `notify_one` is what wakes an idle worker.
+    /// Drops every queued request for a closed tab, releasing its document.
+    pub fn cancel_tab(&self, tab: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.queue.retain(|key, _| key.tab != tab);
+        state.tile_queue.retain(|key, _| key.tab != tab);
+    }
+
     pub fn set_focus(&self, tab: usize, page: usize) {
         self.state.lock().unwrap().focus = (tab, page);
     }

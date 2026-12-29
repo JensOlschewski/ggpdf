@@ -88,6 +88,7 @@ cursor_mode_fit_width = true  # entering cursor mode zooms out so both line-numb
 "?"            = "search_backward"
 "ctrl+a p" = "tab_prev"
 "ctrl+a n" = "tab_next"
+"ctrl+a x" = "tab_close"    # asks y/n; last tab quits
 "ctrl+a 1" = "tab_1"
 "ctrl+a 2" = "tab_2"
 "ctrl+a 3" = "tab_3"

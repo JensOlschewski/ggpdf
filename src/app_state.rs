@@ -90,6 +90,8 @@ pub struct SpikeApp {
     pub tile_view_key: (u32, bool),
     pub tile_view_changed: Option<Instant>,
     pub close_requested: bool,
+    /// `tab_close` is waiting for its `y`.
+    pub confirm_close: bool,
     /// Per-motion page/line/char feedback. Not rendered — `style.css`'s
     /// `.pdf-visual-status` is screen-reader-only (clip-path trick)
     /// except for `.is-notice` messages (see `notice`/`notice_until`
@@ -218,6 +220,7 @@ impl SpikeApp {
             tile_view_key: (0, false),
             tile_view_changed: None,
             close_requested: false,
+            confirm_close: false,
             status: String::new(),
             notice: String::new(),
             notice_until: 0.0,
@@ -242,15 +245,38 @@ impl SpikeApp {
         // A plain launch shows a sample. Replace it when Finder's cold-launch
         // event arrives after app creation instead of leaving an extra tab.
         if self.sample_tab && self.app.tab_count() == 1 {
-            self.app.close_active();
-            self.viewer = None;
-            self.viewers.clear();
-            self.loaded_key = None;
-            self.pending_sizes.clear();
-            self.render_worker = RenderWorker::spawn();
+            self.close_active_tab();
         }
         self.sample_tab = false;
         self.open_pdf_paths(paths, ctx);
+    }
+
+    fn close_active_tab(&mut self) {
+        let id = self.app.active_id();
+        self.app.close_active();
+        if self.loaded_key == Some(id) {
+            self.viewer = None;
+            self.loaded_key = None;
+        }
+        if let Some(slot) = self.viewers.get_mut(id) {
+            *slot = None;
+        }
+        self.pending_sizes.retain(|(tab, _)| *tab != id);
+        self.render_worker.cancel_tab(id);
+    }
+
+    /// Answers the `tab_close` prompt: `y` closes, any other key keeps the tab.
+    /// Closing the last tab quits, as killing tmux's last window does.
+    pub fn answer_close(&mut self, token: &str) {
+        self.confirm_close = false;
+        if !token.eq_ignore_ascii_case("y") {
+            return;
+        }
+        if self.app.tab_count() > 1 {
+            self.close_active_tab();
+        } else {
+            self.close_requested = true;
+        }
     }
 
     /// Shows a transient visible message (copy confirmations, errors) —
@@ -723,6 +749,10 @@ impl SpikeApp {
                 self.app.prev_tab();
                 self.dispatcher.reset();
             }
+            TabClose => {
+                self.confirm_close = true;
+                self.dispatcher.reset();
+            }
             Tab(index) => {
                 self.app.jump_to_tab(index);
                 self.dispatcher.reset();
@@ -1004,12 +1034,12 @@ impl SpikeApp {
     /// has never been shown this run falls through to `load_viewer`'s
     /// full rebuild. No-op if the active tab is already loaded.
     pub fn switch_to_active_tab(&mut self, ctx: &egui::Context) {
-        let key = self.app.active_index();
+        let key = self.app.active_id();
         if self.loaded_key == Some(key) {
             return;
         }
-        if self.viewers.len() < self.app.tab_count() {
-            self.viewers.resize_with(self.app.tab_count(), || None);
+        if self.viewers.len() <= key {
+            self.viewers.resize_with(key + 1, || None);
         }
         if let Some(old_key) = self.loaded_key {
             if let Some(slot) = self.viewers.get_mut(old_key) {
@@ -1021,6 +1051,8 @@ impl SpikeApp {
             None => self.load_viewer(ctx),
         }
         self.loaded_key = Some(key);
+        // The prompt named the tab we just left.
+        self.confirm_close = false;
         self.page_rects.clear();
         self.pending_zoom_anchor = None;
     }
@@ -1039,7 +1071,7 @@ impl SpikeApp {
 
         let Some(active) = self.app.active() else { return };
         let document = active.document.clone();
-        let tab = self.app.active_index();
+        let tab = self.app.active_id();
         // Default (2048) is egui's conservative fallback when a backend
         // doesn't report its real limit; a live GPU backend reports the
         // actual one. Either way, `viewer::prepare_page` now clamps to it
@@ -1108,7 +1140,7 @@ impl SpikeApp {
     /// tile's coverage, or a page with no tile yet, submits immediately.
     pub fn update_tiles(&mut self, ctx: &egui::Context) {
         self.render_worker.set_repaint_context(ctx);
-        let tab = self.app.active_index();
+        let tab = self.app.active_id();
 
         // Apply at most one finished tile per frame.
         if let Some(result) = self.render_worker.poll_tile() {
@@ -1204,17 +1236,10 @@ impl SpikeApp {
     /// `self.viewers` slot if the user switched tabs while the job was
     /// in flight.
     ///
-    /// No generation tagging (see `render_worker.rs`'s own doc comment):
-    /// the bounds check below only guards against a tab that no longer
-    /// exists (closing tabs isn't reachable from the UI yet, so this is
-    /// defensive, not exercised) — it does *not* detect a tab *index*
-    /// that now refers to a different document after an earlier close
-    /// shifted indices. Revisit once `App::close_active` is wired up.
+    /// `tab` is a document id, so a result for a closed tab finds no
+    /// viewer and is dropped.
     pub fn apply_render_result(&mut self, result: render_worker::RenderResult, ctx: &egui::Context) {
         let render_worker::RenderResult { tab, prepared } = result;
-        if tab >= self.app.tab_count() {
-            return;
-        }
         let viewer = if self.loaded_key == Some(tab) { self.viewer.as_mut() } else { self.viewers.get_mut(tab).and_then(Option::as_mut) };
         let Some(viewer) = viewer else { return };
         let page_idx = prepared.index;
@@ -1441,6 +1466,41 @@ impl SpikeApp {
 #[cfg(test)]
 mod tab_cache_tests {
     use super::*;
+
+    /// Closing shifts tab indices; a parked viewer must follow its document.
+    #[test]
+    fn closing_tabs_keeps_each_viewer_with_its_document_then_quits() {
+        let library = document::test_library();
+        let paths = ["two-column", "rotated", "letter"].map(|n| format!("assets/test-pdfs/{n}.pdf"));
+        let mut app = SpikeApp::new(library, config::Config::default(), &paths);
+        let ctx = egui::Context::default();
+        for tab in 0..3 {
+            app.app.jump_to_tab(tab);
+            app.switch_to_active_tab(&ctx);
+        }
+        let last = app.app.active_id();
+
+        app.app.jump_to_tab(1);
+        app.switch_to_active_tab(&ctx);
+        app.apply_action(config::Action::TabClose, 1, &ctx);
+        app.answer_close("n");
+        assert_eq!(app.app.tab_count(), 3, "anything but y keeps the tab");
+        app.apply_action(config::Action::TabClose, 1, &ctx);
+        app.answer_close("y");
+        app.switch_to_active_tab(&ctx);
+        assert_eq!(app.app.tab_count(), 2);
+        assert_eq!(app.loaded_key, Some(last));
+        assert_eq!(app.viewer.as_ref().unwrap().pages.len(), app.app.active().unwrap().document.page_count() as usize);
+
+        app.apply_action(config::Action::TabClose, 1, &ctx);
+        app.answer_close("y");
+        app.switch_to_active_tab(&ctx);
+        assert!(!app.close_requested);
+        app.apply_action(config::Action::TabClose, 1, &ctx);
+        assert!(!app.close_requested, "quitting waits for y too");
+        app.answer_close("y");
+        assert!(app.close_requested, "closing the last tab quits");
+    }
 
     /// Regression test for "switching tabs is slow as hell": switching
     /// away from a tab must park its `Viewer` (with whatever pages it
