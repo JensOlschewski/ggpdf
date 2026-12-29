@@ -57,6 +57,9 @@ cargo run -- assets/test-pdfs/letter.pdf
 | `Ctrl+0`            | Reset zoom to 100%           |
 | `i`                 | Toggle dark/light mode       |
 | `q`                 | Close ggPdf                  |
+| `Ctrl+a` `n` / `p`  | Next / previous tab          |
+| `Ctrl+a` `1`-`9`    | Jump to tab                  |
+| `Ctrl+a` `x`        | Close tab, asks `y`/`n`     |
 | `c`                 | Enter/Leave text cursor mode |
 | `v` / `Shift+v`     | `VISUAL` / `VISUAL LINE`     |
 | `yis` / `yip`       | Copy sentence / paragraph    |

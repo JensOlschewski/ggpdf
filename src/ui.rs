@@ -84,6 +84,12 @@ impl eframe::App for SpikeApp {
                     }
                     continue;
                 }
+                if self.confirm_close {
+                    if let Some(token) = input::token_for_event(event) {
+                        self.answer_close(&token);
+                    }
+                    continue;
+                }
                 // While typing a `/`/`?` query, every other key below
                 // (chrome shortcuts, the modal `Dispatcher`) is
                 // swallowed — matches Vim's command-line mode, where
@@ -216,13 +222,18 @@ impl eframe::App for SpikeApp {
         // future accessibility use, but aren't painted at all, matching
         // "Keep mode/cursor announcements accessible without an
         // on-screen mode bar.").
-        if self.search_editing.is_some() || ctx.input(|i| i.time) < self.notice_until {
+        if self.confirm_close || self.search_editing.is_some() || ctx.input(|i| i.time) < self.notice_until {
             let (bg, fg) = if self.dark {
                 (egui::Color32::from_rgb(0x33, 0x33, 0x33), egui::Color32::from_rgb(0xee, 0xee, 0xee))
             } else {
                 (egui::Color32::WHITE, egui::Color32::from_rgb(0x33, 0x33, 0x33))
             };
             let prompt = self.search_editing.map(|direction| format!("{}{}▏", if direction == SearchDirection::Forward { "/" } else { "?" }, self.search_draft));
+            let prompt = prompt.or_else(|| {
+                let name = self.app.tab_label(self.app.active_index()).unwrap_or("?");
+                let verb = if self.app.tab_count() > 1 { "Close" } else { "Quit and close" };
+                self.confirm_close.then(|| format!("{verb} {name}? (y/n)"))
+            });
             egui::Area::new(egui::Id::unique("notice"))
                 .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
                 .show(&ctx, |ui| {
@@ -283,7 +294,7 @@ impl eframe::App for SpikeApp {
                 let mut page_rects = Vec::new();
                 let mut corrected_zoom = false;
 
-                egui::ScrollArea::both().id_salt(("pdf-scroll", self.app.active_index())).animated(false).scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                egui::ScrollArea::both().id_salt(("pdf-scroll", self.app.active_id())).animated(false).scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     if let Some(delta) = self.pending_scroll.take() {
                         ui.scroll_with_delta(delta);
                     }
@@ -356,7 +367,7 @@ impl eframe::App for SpikeApp {
 
                         // Sharp viewport tile over the stretched page texture.
                         // Skipped while its theme differs from the current one.
-                        if let Some(tile) = self.tiles.get(&(self.app.active_index(), page_idx))
+                        if let Some(tile) = self.tiles.get(&(self.app.active_id(), page_idx))
                             && tile.dark == self.dark
                         {
                             let f = self.zoom / tile.scale;

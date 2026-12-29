@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct OpenDocument<'lib> {
+    /// Never reused, unlike a tab index, which shifts when a tab closes.
+    pub id: usize,
     pub path: PathBuf,
     /// `Arc`, not a plain `Document`, so `main.rs`'s background render
     /// worker (see `render_worker.rs`) can hold its own cloned handle to
@@ -28,6 +30,7 @@ pub struct App<'lib> {
     library: &'lib PdfLibrary,
     docs: Vec<OpenDocument<'lib>>,
     active: usize,
+    next_id: usize,
 }
 
 impl<'lib> App<'lib> {
@@ -36,6 +39,7 @@ impl<'lib> App<'lib> {
             library,
             docs: Vec::new(),
             active: 0,
+            next_id: 0,
         }
     }
 
@@ -43,7 +47,8 @@ impl<'lib> App<'lib> {
     pub fn open(&mut self, path: impl Into<PathBuf>) -> Result<(), DocumentError> {
         let path = path.into();
         let document = Arc::new(self.library.open(&path)?);
-        self.docs.push(OpenDocument { path, document });
+        self.docs.push(OpenDocument { id: self.next_id, path, document });
+        self.next_id += 1;
         self.active = self.docs.len() - 1;
         Ok(())
     }
@@ -58,6 +63,11 @@ impl<'lib> App<'lib> {
 
     pub fn active_index(&self) -> usize {
         self.active
+    }
+
+    /// Cache key for the active tab (0 when nothing is open).
+    pub fn active_id(&self) -> usize {
+        self.active().map_or(0, |d| d.id)
     }
 
     pub fn tab_label(&self, index: usize) -> Option<&str> {
@@ -88,9 +98,6 @@ impl<'lib> App<'lib> {
 
     /// Closes the active tab. The next tab (or the previous one, if the
     /// closed tab was last) becomes active.
-    ///
-    /// Not yet wired to a key in `main.rs`'s spike UI — no close-tab
-    /// binding exists there yet (only whole-app close via `q`/`Esc`).
     pub fn close_active(&mut self) {
         if self.docs.is_empty() {
             return;

@@ -62,6 +62,7 @@ pub enum Action {
     TabPrev,
     /// Zero-based tab index.
     Tab(usize),
+    TabClose,
     FinderOpen,
     FinderClose,
     FinderConfirm,
@@ -127,6 +128,7 @@ impl Action {
         ("search_prev", Action::SearchPrev),
         ("tab_next", Action::TabNext),
         ("tab_prev", Action::TabPrev),
+        ("tab_close", Action::TabClose),
         ("tab_1", Action::Tab(0)),
         ("tab_2", Action::Tab(1)),
         ("tab_3", Action::Tab(2)),
@@ -502,6 +504,7 @@ impl Default for KeyTables {
                 ("?", SearchBackward),
                 ("ctrl+a p", TabPrev),
                 ("ctrl+a n", TabNext),
+                ("ctrl+a x", TabClose),
                 ("ctrl+a 1", Tab(0)),
                 ("ctrl+a 2", Tab(1)),
                 ("ctrl+a 3", Tab(2)),
